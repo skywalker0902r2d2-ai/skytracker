@@ -1,0 +1,250 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SkyTracker</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #101820;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+header {
+  padding: 15px;
+  background: #101820;
+  border-bottom: 1px solid #344454;
+}
+
+h2 { margin: 0 0 6px; }
+
+#status {
+  font-size: 13px;
+  color: #9db4c8;
+}
+
+#weather {
+  padding: 12px;
+  background: #192b3b;
+  display: flex;
+  justify-content: space-around;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+#map {
+  height: 70vh;
+  min-height: 380px;
+  width: 100%;
+}
+
+.plane-icon {
+  font-size: 25px;
+  text-shadow: 0 0 5px black;
+  display: inline-block;
+}
+
+.leaflet-popup-content-wrapper {
+  background: #172737;
+  color: white;
+}
+
+.leaflet-popup-tip {
+  background: #172737;
+}
+
+#refresh {
+  background: #1687e8;
+  color: white;
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 15px;
+  margin-top: 10px;
+  font-weight: bold;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h2>✈️ SKYTRACKER</h2>
+  <div>Radar de aeronaves - Americana/SP</div>
+  <div id="status">Iniciando radar...</div>
+  <button id="refresh" onclick="loadAircraft()">
+    Atualizar aeronaves
+  </button>
+</header>
+
+<div id="weather">
+  <span id="temperature">Temperatura: --</span>
+  <span id="wind">Vento: --</span>
+  <span id="clouds">Nuvens: --</span>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+const latitude = -22.7375;
+const longitude = -47.3331;
+
+const map = L.map('map').setView(
+  [latitude, longitude], 9
+);
+
+// Imagens de satélite
+L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  {
+    attribution: 'Tiles © Esri',
+    maxZoom: 19
+  }
+).addTo(map);
+
+// Marcador de Americana
+L.marker([latitude, longitude])
+  .addTo(map)
+  .bindPopup('Americana - São Paulo');
+
+// Marcadores das aeronaves
+const aircraftMarkers = {};
+
+async function loadAircraft() {
+  const status = document.getElementById('status');
+
+  status.textContent = 'Consultando aeronaves...';
+
+  try {
+    const url =
+      `https://api.adsb.lol/v2/lat/${latitude}/lon/${longitude}/dist/100`;
+
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      throw new Error('Falha ao consultar o radar');
+    }
+
+    const data = await response.json();
+    const aircraft = data.ac || [];
+    const received = new Set();
+
+    aircraft.forEach(plane => {
+      if (
+        !plane.lat || !plane.lon ||
+        !Number.isFinite(plane.lat) ||
+        !Number.isFinite(plane.lon)
+      ) return;
+
+      const id = plane.hex || plane.flight || 
+        `${plane.lat}-${plane.lon}`;
+
+      received.add(id);
+
+      const heading = Number(plane.track) || 0;
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<span class="plane-icon"
+          style="transform:rotate(${heading}deg)">✈</span>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
+      });
+
+      let marker = aircraftMarkers[id];
+
+      if (!marker) {
+        marker = L.marker(
+          [plane.lat, plane.lon],
+          { icon: icon }
+        ).addTo(map);
+
+        aircraftMarkers[id] = marker;
+      } else {
+        marker.setLatLng([plane.lat, plane.lon]);
+        marker.setIcon(icon);
+      }
+
+      const popup = document.createElement('div');
+
+      function addLine(label, value) {
+        const line = document.createElement('div');
+        line.textContent = label + ': ' +
+          (value ?? 'Não disponível');
+        popup.appendChild(line);
+      }
+
+      addLine('Identificação', plane.flight?.trim() || plane.hex);
+      addLine('Matrícula', plane.r);
+      addLine('Modelo', plane.t);
+      addLine('Altitude', plane.alt_baro);
+      addLine('Velocidade', plane.gs ? plane.gs + ' nós' : null);
+      addLine('Direção', heading + '°');
+      addLine('Código squawk', plane.squawk);
+
+      marker.bindPopup(popup);
+    });
+
+    // Remove aeronaves que não apareceram na consulta
+    Object.keys(aircraftMarkers).forEach(id => {
+      if (!received.has(id)) {
+        map.removeLayer(aircraftMarkers[id]);
+        delete aircraftMarkers[id];
+      }
+    });
+
+    status.textContent =
+      `${aircraft.length} aeronaves recebidas na região • Atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
+
+  } catch (error) {
+    status.textContent =
+      'Não foi possível atualizar o radar. Tente novamente.';
+  }
+}
+
+// Meteorologia
+async function loadWeather() {
+  try {
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,wind_speed_10m,wind_direction_10m,cloud_cover&timezone=auto`;
+
+    const response = await fetch(url);
+    const data = await response.json();
+    const weather = data.current;
+
+    document.getElementById('temperature').textContent =
+      `🌡️ ${weather.temperature_2m} °C`;
+
+    document.getElementById('wind').textContent =
+      `💨 ${weather.wind_speed_10m} km/h`;
+
+    document.getElementById('clouds').textContent =
+      `☁️ ${weather.cloud_cover}% de nuvens`;
+
+  } catch (error) {
+    document.getElementById('temperature').textContent =
+      'Meteorologia indisponível';
+  }
+}
+
+// Inicialização
+loadAircraft();
+loadWeather();
+
+// Atualização automática
+setInterval(loadAircraft, 15000);
+setInterval(loadWeather, 600000);
+</script>
+
+</body>
+</html>
